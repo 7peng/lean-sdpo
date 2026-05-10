@@ -1,0 +1,121 @@
+# Lean SDPO Training Configuration
+# For training Goedel Prover V2 8B on LeanDojo dataset with LoRA
+
+defaults:
+  - sdpo
+  - user
+  - _self_
+
+# Model Configuration
+actor_rollout_ref:
+  model:
+    # Path to Goedel Prover V2 8B model
+    path: /lfs/skampere1/0/eshaanb/lean-sdpo/models/goedel_prover/Goedel-Prover-V2-8B
+    # Disable flash attention (has compatibility issues)
+    use_fused_kernels: false
+    # LoRA Configuration for parameter-efficient fine-tuning
+    lora:
+      type: lora
+      rank: 64  # LoRA rank (higher = more parameters to train)
+      alpha: 16  # LoRA scaling factor
+      lora_A_init_method: xavier  # Initialization for A matrix
+      lora_B_init_method: zero  # Initialization for B matrix
+      target_modules: all-linear  # Apply LoRA to all linear layers
+      lora_dtype: null  # Use model's dtype
+      lora_adapter_path: null  # Train from scratch (no pre-trained adapter)
+
+  actor:
+    # PPO/SDPO Actor Configuration
+    ppo_mini_batch_size: 32  # Mini-batch size for PPO updates
+    policy_loss:
+      loss_mode: sdpo  # Enable self-distillation policy optimization
+
+    # Self-Distillation Configuration
+    self_distillation:
+      # Core Settings
+      full_logit_distillation: true  # Use full-logit KL distillation
+      alpha: 1.0  # Reverse KL (1.0 = reverse, 0.5 = JSD, 0.0 = forward)
+      success_reward_threshold: 1.0  # Min reward for successful demonstration
+      teacher_regularization: ema  # Use EMA for teacher update
+      teacher_update_rate: 0.05  # EMA update rate (5%)
+
+      # Distillation Settings
+      distillation_topk: 20  # Use top-k logits for distillation
+      distillation_add_tail: true  # Add tail bucket for top-k
+      is_clip: 2.0  # Clip importance sampling ratio
+
+      # Reprompting Settings
+      max_reprompt_len: 10240  # Max token length for reprompted prompts
+      reprompt_truncation: right  # Truncation method
+      dont_reprompt_on_self_success: true  # Don't use own success as demo
+
+      # Template Settings
+      reprompt_template: |
+        {prompt}
+        <solution>
+        {solution}
+        </solution>
+        <feedback>
+        {feedback}
+        </feedback>
+
+      solution_template: |
+        Here is a successful previous attempt:
+        {successful_previous_attempt}
+
+      feedback_template: |
+        Previous attempt feedback:
+        {feedback_raw}
+
+      # Environment Feedback Settings
+      include_environment_feedback: true  # Include Lean error messages
+      environment_feedback_only_without_solution: true  # Only use feedback when no solution
+
+    # Optimizer Configuration
+    optim:
+      lr: 1e-6  # Learning rate (small for LoRA)
+      lr_warmup_steps: 0  # No learning rate warmup
+      weight_decay: 0.0
+
+  rollout:
+    name: vllm  # Use VLLM for generation
+    n: 8  # Number of rollouts per prompt
+    tensor_model_parallel_size: 2  # TP size 2 for 2 GPUs
+    data_parallel_size: 1  # Single worker
+    # GPU memory utilization - lower to leave room for actor model
+    gpu_memory_utilization: 0.4
+    # Agent worker configuration
+    agent:
+      num_workers: 1  # Reduce to 1 worker to debug hang issue
+
+# Algorithm Configuration
+algorithm:
+  adv_estimator: grpo  # Use GRPO (no critic needed for lean)
+  norm_adv_by_std_in_grpo: false  # Don't normalize advantages in GRPO
+  rollout_correction:
+    rollout_is: token  # Token-level rollout correction
+    rollout_is_threshold: 2.0  # Threshold for rollout correction
+
+# Data Configuration
+data:
+  train_files: /lfs/skampere1/0/eshaanb/lean-sdpo/datasets/leandojo/train.parquet
+  val_files: /lfs/skampere1/0/eshaanb/lean-sdpo/datasets/leandojo/test.parquet
+  train_batch_size: 64  # Training batch size (2 GPUs * 32)
+  val_batch_size: 16  # Validation batch size (2 GPUs * 8)
+
+# Trainer Configuration
+trainer:
+  project_name: lean-sdpo
+  exp_name: goedel-prover-v2-8b-lean-dojo
+  logger: [console]  # Disabled wandb due to API key issues
+  val_before_train: false  # Skip validation before training
+  total_epochs: 100  # Total training epochs
+  save_epochs: 10  # Save checkpoint every N epochs
+  n_gpus_per_node: 2  # 2 GPUs for training
+
+# Environment Configuration
+# Lean-specific environment settings
+lean_env:
+  lean_path: /lfs/skampere1/0/eshaanb/lean-sdpo/lean_env/lean-4.29.1-linux
+  timeout: 30  # Timeout for Lean verification (seconds)
+  max_proof_length: 2048  # Maximum proof length in tokens

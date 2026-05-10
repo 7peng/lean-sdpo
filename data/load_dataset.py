@@ -9,6 +9,7 @@ from data.format.mmlu_pro import load_mmlu_pro
 from data.format.math import load_math
 from data.format.code import load_code
 from data.format.sciknoweval import load_sciknoweval
+from data.format.leandojo import load_leandojo
 from data.utils.data_handling import write_hf_to_json
 
 
@@ -53,6 +54,8 @@ def load_dataset_hf(
             levels=["L3"],
             types=["mcq-4-choices", "mcq-2-choices"],
         )
+    elif dataset_name == "tasksource/leandojo":
+        ds = load_leandojo(dataset_name)
     else:
         raise ValueError(f"Dataset {dataset_name} not supported.")
     ds = ds.add_column("idx", list(range(len(ds))))

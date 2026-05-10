@@ -22,6 +22,9 @@ description = "verl: Volcano Engine Reinforcement Learning for LLM"
 license = {text = "Apache-2.0"}  # Changed from file to text format
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.10"
+dependencies = [
+    "vllm",
+]
 
 # -------------------------------
 # tool.ruff - Linting configuration
@@ -111,3 +114,19 @@ verl = [
   "trainer/config/*.yaml",
   "trainer/config/*/*.yaml",
 ]
+# -------------------------------
+# tool.uv - uv configuration
+# -------------------------------
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url  = "https://download.pytorch.org/whl/cu124"
+explicit = true   # only used when a package explicitly requests it below
+
+[tool.uv.sources]
+torch       = { index = "pytorch-cu124" }
+torchvision = { index = "pytorch-cu124" }
+torchaudio  = { index = "pytorch-cu124" }
+
+[tool.uv]
+no-build-isolation-package = ["flash-attn"]   # replaces --no-build-isolation flag

@@ -2,17 +2,17 @@ defaults:
   - _self_
 
 vars:
-  dir: /users/${oc.env:USER}/SDPO
+  dir: /lfs/skampere1/0/eshaanb/lean-sdpo
   task: ${oc.env:TASK}
-  log_dir: /users/${oc.env:USER}/output
-  ckpt_dir: /capstor/scratch/cscs/${oc.env:USER}/ttrl_runs/${vars.task}
+  log_dir: /lfs/skampere1/0/eshaanb/lean-sdpo/output
+  ckpt_dir: /lfs/skampere1/0/eshaanb/lean-sdpo/checkpoints/${vars.task}
 
 data:
-  train_files: ["${vars.dir}/${vars.task}/train.parquet"]
-  val_files: ["${vars.dir}/${vars.task}/test.parquet"]
+  train_files: ["${vars.dir}/datasets/leandojo/train.parquet"]
+  val_files: ["${vars.dir}/datasets/leandojo/test.parquet"]
   filter_overlong_prompts: True
   max_prompt_length: 2048
-  max_response_length: 8192
+  max_response_length: 4096  # Lean proofs can be long
   shuffle: True
   trust_remote_code: True
   apply_chat_template_kwargs: {"enable_thinking": false}
@@ -24,7 +24,7 @@ actor_rollout_ref:
     clip_ratio_high: 0.28
     use_kl_loss: False
   model:
-    path: Qwen/Qwen3-8B
+    path: Goedel-LM/Goedel-Prover-V2-8B  # Default model
     trust_remote_code: True
   ref:
     log_prob_micro_batch_size_per_gpu: 1
@@ -43,24 +43,21 @@ actor_rollout_ref:
 algorithm:
   use_kl_in_reward: False
 
-custom_reward_function:
-  path: /users/${oc.env:USER}/SDPO/verl/utils/reward_score/feedback/__init__.py
-
 critic:
   model:
-    path: Qwen/Qwen3-8B
+    path: Goedel-LM/Goedel-Prover-V2-8B
 
 reward_model:
-  use_reward_loop: False # disables experimental reward manager (which gives lower scores)
+  use_reward_loop: False  # Disables experimental reward manager
 
 trainer:
-  project_name: SDPO-${oc.env:USER}
+  project_name: lean-sdpo
   group_name: ${oc.env:EXPERIMENT}
   experiment_name: ${oc.env:EXPERIMENT}
-  n_gpus_per_node: 4
+  n_gpus_per_node: 2  # 2 GPUs for training
   nnodes: 1
-  save_freq: 0
-  test_freq: 5
-  max_actor_ckpt_to_keep: 1
-  total_epochs: 30
-  default_local_dir: ${vars.ckpt_dir}/${trainer.experiment_name}  # experiment_name needs to be a unique identifier
+  save_freq: 5
+  test_freq: 10
+  max_actor_ckpt_to_keep: 2
+  total_epochs: 100
+  default_local_dir: ${vars.ckpt_dir}/${trainer.experiment_name}

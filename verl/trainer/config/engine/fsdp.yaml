@@ -23,14 +23,14 @@ offload_policy: false
 reshard_after_forward: true
 
 # Number of GPUs in each FSDP shard group; -1 means auto
-fsdp_size: -1
+fsdp_size: -1  # Auto-detect (each worker uses 1 GPU with data parallelism)
 
 # Only for FSDP1: FSDP1 configuration, prefetch the next forward-pass all-gather
 # before the current forward computation.
 forward_prefetch: False
 
 # model dtype of fsdp
-model_dtype: fp32
+model_dtype: bfloat16  # Changed from fp32 to reduce memory usage by ~50%
 
 # Whether to use original parameters in fsdp. Only avaiable in fsdp1
 use_orig_params: false

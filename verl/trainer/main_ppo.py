@@ -15,6 +15,16 @@
 Note that we don't combine the main with ray_trainer as ray_trainer is used by other mpain.
 """
 
+import ctypes
+
+##### HACK?????
+# Constants from prctl.h
+PR_SET_PTRACER = 0x59616d61
+PR_SET_PTRACER_ANY = -1  # Allow any process with the same UID to ptrace
+
+libc = ctypes.CDLL("libc.so.6", use_errno=True)
+result = libc.prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0)
+
 import os
 import socket
 
@@ -39,6 +49,7 @@ def main(config):
     Args:
         config_dict: Hydra configuration dictionary containing training parameters.
     """
+    
     # Automatically set `config.trainer.device = npu` when running on Ascend NPU.
     auto_set_device(config)
 

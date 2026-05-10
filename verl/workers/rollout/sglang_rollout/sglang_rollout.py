@@ -20,6 +20,14 @@ import multiprocessing as mp
 import os
 from typing import Generator
 
+# CRITICAL: Set this BEFORE importing torch to avoid pidfd_getfd error in SGLang
+# This fixes "RuntimeError: pidfd_getfd: Operation not permitted"
+if "TORCH_MULTIPROCESSING_SHARING_STRATEGY" not in os.environ:
+    os.environ["TORCH_MULTIPROCESSING_SHARING_STRATEGY"] = "file_system"
+
+# Also set other torch multiprocessing environment variables
+os.environ.setdefault("TORCH_SHARING_STRATEGY", "file_system")
+
 import ray
 import sglang.srt.entrypoints.engine
 import torch

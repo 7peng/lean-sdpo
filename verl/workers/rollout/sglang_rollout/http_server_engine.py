@@ -52,6 +52,12 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Optional
 
+# CRITICAL: Set this BEFORE importing torch to avoid pidfd_getfd error in SGLang
+# This fixes "RuntimeError: pidfd_getfd: Operation not permitted"
+if "TORCH_MULTIPROCESSING_SHARING_STRATEGY" not in os.environ:
+    os.environ["TORCH_MULTIPROCESSING_SHARING_STRATEGY"] = "file_system"
+os.environ.setdefault("TORCH_SHARING_STRATEGY", "file_system")
+
 import aiohttp
 import requests
 from sglang.srt.entrypoints.EngineBase import EngineBase
@@ -103,6 +109,20 @@ async def _read_async_response(resp: aiohttp.ClientResponse) -> dict[str, Any]:
         }
 
 
+def _launch_server_with_fix(server_args: ServerArgs):
+    """Wrapper function to set environment variables before launching SGLang server.
+
+    This is needed to avoid the 'RuntimeError: pidfd_getfd: Operation not permitted' error
+    that occurs in environments where the pidfd_getfd system call is not available.
+    """
+    # Set environment variable BEFORE importing any torch-related code in the subprocess
+    os.environ["TORCH_MULTIPROCESSING_SHARING_STRATEGY"] = "file_system"
+    os.environ["TORCH_SHARING_STRATEGY"] = "file_system"
+
+    # Now call the actual launch_server function from SGLang
+    return launch_server(server_args)
+
+
 def launch_server_process(
     server_args: ServerArgs,
     timeout: float = DEFAULT_TIMEOUT,
@@ -134,7 +154,7 @@ def launch_server_process(
         This is for consistency; except for the process obtained by node_rank = 0,
         other processes have no actual effect.
     """
-    p = multiprocessing.Process(target=launch_server, args=(server_args,))
+    p = multiprocessing.Process(target=_launch_server_with_fix, args=(server_args,))
     if server_args.node_rank != 0 or not first_rank_in_node:
         logger.info(f"Server process started with PID {p.pid} for node rank {server_args.node_rank}", flush=True)
         return p

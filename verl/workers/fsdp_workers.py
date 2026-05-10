@@ -799,6 +799,8 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
                 fsdp_config = FSDPEngineConfig()
 
             local_path = copy_to_local(self.config.model.path, use_shm=use_shm)
+            if self.rank == 0:
+                print("actor model:", self.config.model.path)
             # TiledMLP configuration for memory-efficient MLP computation
             tiled_mlp_config = self.config.model.get("tiled_mlp", {})
             use_tiled_mlp = tiled_mlp_config.get("enabled", False)

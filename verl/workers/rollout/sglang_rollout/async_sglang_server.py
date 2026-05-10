@@ -12,6 +12,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+# CRITICAL: Set this BEFORE importing torch to avoid pidfd_getfd error
+# This fixes "RuntimeError: pidfd_getfd: Operation not permitted" in SGLang
+import os
+if "TORCH_MULTIPROCESSING_SHARING_STRATEGY" not in os.environ:
+    os.environ["TORCH_MULTIPROCESSING_SHARING_STRATEGY"] = "file_system"
+
 import asyncio
 import dataclasses
 import json
@@ -165,7 +172,7 @@ class SGLangHttpServer:
             "dtype": self.config.dtype,
             "mem_fraction_static": self.config.gpu_memory_utilization,
             "disable_cuda_graph": self.config.enforce_eager,
-            "enable_memory_saver": True,
+            "enable_memory_saver": False,  # Disabled to avoid CUDA errors on some systems
             "base_gpu_id": self.base_gpu_id,
             "gpu_id_step": 1,
             "tp_size": infer_tp,
@@ -213,6 +220,14 @@ class SGLangHttpServer:
         # https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/entrypoints/http_server.py
         sglang.srt.entrypoints.engine._set_envs_and_config = _set_envs_and_config
         os.environ["SGLANG_BLOCK_NONZERO_RANK_CHILDREN"] = "0"
+
+        # Fix for pidfd_getfd: Operation not permitted error
+        # This error occurs when PyTorch tries to share CUDA tensors between processes
+        # Using file_system strategy is more compatible with containerized/restricted environments
+        if "TORCH_MULTIPROCESSING_SHARING_STRATEGY" not in os.environ:
+            os.environ["TORCH_MULTIPROCESSING_SHARING_STRATEGY"] = "file_system"
+            logger.info("Set TORCH_MULTIPROCESSING_SHARING_STRATEGY=file_system to avoid pidfd_getfd errors")
+
         server_args = ServerArgs(**args)
         if version.parse(sglang.__version__) >= version.parse("0.5.7"):
             self.tokenizer_manager, self.template_manager, self.scheduler_info, *_ = _launch_subprocesses(
