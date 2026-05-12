@@ -102,12 +102,22 @@ def default_compute_score(
         from . import search_r1_like_qa_em
 
         res = search_r1_like_qa_em.compute_score(solution_str, ground_truth)
-    elif data_source == "tasksource/leandojo":
+    elif data_source in ["tasksource/leandojo", "sorrydb", "internlm/Lean-Workbook"]:
         from . import lean
 
         # For Lean proofs, we need the theorem state from extra_info
-        theorem_state = extra_info.get("problem", "") if extra_info else ""
-        res_dict = lean.compute_score_with_feedback(solution_str, theorem_state)
+        # leandojo stores it as "problem"
+        # sorrydb stores it as "goal_state"
+        # lean_workbook stores it as "formal_statement"
+        if extra_info:
+            theorem_state = (
+                extra_info.get("formal_statement", "")
+                or extra_info.get("problem", "")
+                or extra_info.get("goal_state", "")
+            )
+        else:
+            theorem_state = ""
+        res_dict = lean.compute_score_with_feedback(solution_str, theorem_state, data_source=data_source)
         res = res_dict["score"]
     else:
         raise NotImplementedError(f"Reward function is not implemented for {data_source=}")

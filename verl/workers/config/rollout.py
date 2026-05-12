@@ -218,7 +218,7 @@ class RolloutConfig(BaseConfig):
 
     enable_rollout_routing_replay: bool = False
 
-    enable_sleep_mode: bool = True
+    enable_sleep_mode: bool = False
 
     def __post_init__(self):
         """Validate the rollout config"""

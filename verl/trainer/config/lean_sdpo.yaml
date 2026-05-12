@@ -26,9 +26,10 @@ actor_rollout_ref:
 
   actor:
     # PPO/SDPO Actor Configuration
-    ppo_mini_batch_size: 32  # Mini-batch size for PPO updates
+    ppo_mini_batch_size: 16  # Mini-batch size for PPO updates (must be <= train_batch_size)
     policy_loss:
       loss_mode: sdpo  # Enable self-distillation policy optimization
+    use_torch_compile: true
 
     # Self-Distillation Configuration
     self_distillation:
@@ -77,16 +78,17 @@ actor_rollout_ref:
       lr_warmup_steps: 0  # No learning rate warmup
       weight_decay: 0.0
 
+  ref:
+    use_torch_compile: true
+
   rollout:
     name: vllm  # Use VLLM for generation
-    n: 8  # Number of rollouts per prompt
-    tensor_model_parallel_size: 2  # TP size 2 for 2 GPUs
-    data_parallel_size: 1  # Single worker
-    # GPU memory utilization - lower to leave room for actor model
+    n: 4  # Number of rollouts per prompt
+    tensor_model_parallel_size: 1  # TP=1 (8B model fits on 1 GPU)
+    data_parallel_size: 1  # Overridden by train.sh to match GPU count
     gpu_memory_utilization: 0.4
-    # Agent worker configuration
     agent:
-      num_workers: 1  # Reduce to 1 worker to debug hang issue
+      num_workers: 1
 
 # Algorithm Configuration
 algorithm:
@@ -97,21 +99,24 @@ algorithm:
     rollout_is_threshold: 2.0  # Threshold for rollout correction
 
 # Data Configuration
+# train_files and val_files are set by user.yaml (uses $TASK env var)
+# and overridden by train.sh on the command line
 data:
-  train_files: /lfs/skampere1/0/eshaanb/lean-sdpo/datasets/leandojo/train.parquet
-  val_files: /lfs/skampere1/0/eshaanb/lean-sdpo/datasets/leandojo/test.parquet
-  train_batch_size: 64  # Training batch size (2 GPUs * 32)
-  val_batch_size: 16  # Validation batch size (2 GPUs * 8)
+  train_batch_size: 64
+  val_batch_size: 16
+  max_prompt_length: 4096
+  max_response_length: 4096
 
 # Trainer Configuration
 trainer:
   project_name: lean-sdpo
   exp_name: goedel-prover-v2-8b-lean-dojo
-  logger: [console]  # Disabled wandb due to API key issues
+  logger: [console]
   val_before_train: false  # Skip validation before training
   total_epochs: 100  # Total training epochs
   save_epochs: 10  # Save checkpoint every N epochs
   n_gpus_per_node: 2  # 2 GPUs for training
+  compile: false  # Disable torch.compile (causes issues with vLLM)
 
 # Environment Configuration
 # Lean-specific environment settings

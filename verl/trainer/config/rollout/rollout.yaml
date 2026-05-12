@@ -29,7 +29,7 @@ response_length: ${oc.select:data.max_response_length,512}
 dtype: bfloat16
 
 # Fraction of GPU memory used by vLLM/SGLang for KV cache.
-gpu_memory_utilization: 0.5
+gpu_memory_utilization: 0.6
 
 # Whether to ignore EOS and continue generating after EOS is hit.
 ignore_eos: False
@@ -47,7 +47,7 @@ cudagraph_capture_sizes: null
 free_cache_engine: True
 
 # TP size for rollout. Not effective for hf
-tensor_model_parallel_size: 2
+tensor_model_parallel_size: 1
 
 # DP size for rollout
 data_parallel_size: 1
@@ -62,7 +62,7 @@ pipeline_model_parallel_size: 1
 max_num_batched_tokens: 8192
 
 # max length for rollout
-max_model_len: null
+max_model_len: 16384 # <-- important
 
 # max length of sequences
 max_num_seqs: 1024
@@ -163,10 +163,10 @@ multi_turn:
   tool_config_path: null
 
   # null for no limit (default max_length // 3)
-  max_user_turns: null
+  max_user_turns: 3 # 2*3
 
   # max parallel call for tools in single turn
-  max_parallel_calls: 1
+  max_parallel_calls: 32
 
   # max length of tool response
   max_tool_response_length: 256

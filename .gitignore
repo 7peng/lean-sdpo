@@ -137,3 +137,9 @@ DOCKER_PLAN_GH200.md
 models/
 lean_env/
 datasets/leandojo/
+datasets/lean_workbook/
+datasets/sorrydb/
+elan-init
+elan.tar.gz
+.cat.swp
+training.log

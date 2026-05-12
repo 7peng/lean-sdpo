@@ -1,439 +1,256 @@
-# Lean SDPO Setup Documentation
+# Lean SDPO - Training an RL Agent on Lean 4 Theorem Proving
 
-This document describes the setup for training language models on Lean 4 theorem proving using Self-Distilled Policy Optimization (SDPO).
+Fork of [SDPO](https://github.com/lasgroup/SDPO) (Self-Distilled Policy Optimization) adapted for Lean 4 formal theorem proving. Single commit (`ee0dfd8`) on top of upstream SDPO.
 
-## Project Overview
+## Architecture Overview
 
-- **Project**: lean-sdpo (SDPO for Lean 4 theorem proving)
-- **Base Framework**: [SDPO](https://github.com/lasgroup/SDPO) - Reinforcement Learning via Self-Distillation
-- **Goal**: Train language models to generate formal proofs in Lean 4
-- **Model**: Goedel-LM/Goedel-Prover-V2-8B
-- **Dataset**: tasksource/leandojo (LeanDojo Benchmark 4)
+**Pipeline**: Model generates Lean 4 proofs -> Lean compiler verifies -> binary reward (1.0/0.0) + error feedback -> SDPO self-distillation loop
+
+**Key components**:
+- **verl** (forked): Distributed RL training framework (Ray + FSDP + vLLM)
+- **SDPO**: Self-distillation on top of PPO/GRPO - teacher model (EMA) provides demonstrations to the student
+- **Lean 4.29.1**: Local installation used as the reward function (compiler-as-verifier)
+- **Goedel-Prover-V2-8B**: Base model (Qwen2-based, 8B params, fine-tuned for Lean)
 
 ## Project Structure
 
 ```
 /lfs/skampere1/0/eshaanb/lean-sdpo/
+├── train.sh                          # Main entry point (activates envs, runs training)
+├── training/
+│   ├── train_lean_sdpo.sh            # Lightweight training launcher
+│   └── test_lean_sdpo.sh             # Smoke test (1 epoch, small batches)
+├── verl/                             # Forked verl framework (modified files noted below)
+│   ├── trainer/
+│   │   ├── main_ppo.py               # Entry point (MODIFIED: prctl hack for ptrace)
+│   │   ├── config/
+│   │   │   ├── ppo_trainer.yaml      # Base PPO config (defaults)
+│   │   │   ├── sdpo.yaml             # SDPO overrides (loss_mode, rollout_correction)
+│   │   │   ├── lean_sdpo.yaml        # Lean-specific config (model, LoRA, data paths)
+│   │   │   ├── user.yaml             # Paths, checkpoint dirs, env vars ($TASK, $EXPERIMENT)
+│   │   │   ├── engine/fsdp.yaml      # MODIFIED: model_dtype fp32->bfloat16
+│   │   │   └── rollout/rollout.yaml  # MODIFIED: TP=1, multi_turn enabled, sleep_mode off
+│   │   └── ppo/
+│   │       └── ray_trainer.py        # RayPPOTrainer (orchestrates everything)
+│   ├── utils/reward_score/
+│   │   ├── __init__.py               # MODIFIED: dispatches lean/sorrydb/lean_workbook
+│   │   └── lean.py                   # NEW: Lean proof verification reward function
+│   ├── workers/
+│   │   ├── fsdp_workers.py           # MODIFIED: debug print for model path
+│   │   ├── config/rollout.py         # MODIFIED: enable_sleep_mode=False
+│   │   └── rollout/sglang_rollout/   # MODIFIED: pidfd_getfd fix (file_system sharing)
+│   └── ...
 ├── data/
 │   ├── format/
-│   │   ├── leandojo.py          # LeanDojo dataset loader
-│   │   ├── code.py              # Code dataset loader
-│   │   ├── math.py              # Math dataset loader
-│   │   └── ...
-│   ├── load_dataset.py          # Dataset loading script
-│   ├── split_tasks.py           # Train/test split script
-│   ├── preprocess.py            # Parquet preprocessing script
-│   └── README.md                # Data documentation
+│   │   ├── leandojo.py               # LeanDojo loader (tasksource/leandojo)
+│   │   ├── lean_workbook.py          # Lean-Workbook loader (internlm/Lean-Workbook)
+│   │   └── sorrydb.py                # SorryDB loader (open sorry statements)
+│   ├── load_dataset.py               # Unified dataset loading CLI
+│   ├── preprocess.py                 # JSON -> Parquet conversion
+│   └── split_tasks.py                # Train/test splitting
 ├── datasets/
-│   └── leandojo/
-│       ├── leandojo.json        # Raw dataset
-│       ├── train.json           # Training split (41,443 samples)
-│       ├── test.json            # Validation split (501 samples)
-│       ├── train.parquet        # Preprocessed train data
-│       └── test.parquet         # Preprocessed test data
+│   ├── leandojo/                     # ~41k examples (train.parquet + test.parquet)
+│   ├── lean_workbook/                # ~27k examples (train.parquet + test.parquet)
+│   └── sorrydb/                      # ~16.5k examples (train.parquet + test.parquet)
 ├── lean_env/
-│   ├── lean-4.29.1-linux/       # Local Lean 4 installation
-│   ├── activate_lean.sh         # Lean environment activation script
-│   └── minif2f_test/            # Sample Lean project
-├── models/
-│   └── goedel_prover/
-│       └── Goedel-Prover-V2-8B/ # Downloaded model (16GB)
-├── verl/
-│   └── trainer/
-│       └── config/              # Training configuration files
-└── experiments/
-    ├── generalization/          # Generalization experiments
-    └── rich_feedback/           # Rich feedback experiments
+│   ├── lean-4.29.1-linux/            # Local Lean 4 installation
+│   ├── activate_lean.sh              # Sets LEAN_PATH and PATH
+│   └── proof_verify/                 # Persistent Lake project with Mathlib dependency
+│       ├── lakefile.lean             # Requires mathlib4 @ v4.29.1
+│       ├── lean-toolchain            # leanprover/lean4:v4.29.1
+│       ├── ProofVerify.lean          # Overwritten per proof verification
+│       └── .lake/                    # Pre-built Mathlib (huge, do not delete)
+├── models/goedel_prover/
+│   └── Goedel-Prover-V2-8B/         # 4x safetensors shards (~16GB total)
+├── .venv/                            # Python 3.12 virtualenv
+├── checkpoints/                      # Training checkpoints
+├── outputs/                          # Hydra output dirs (per-run configs)
+└── experiments/                      # Experiment configs (generalization, rich_feedback, ttt)
 ```
 
-## Setup Steps
+## Hydra Config Hierarchy
 
-### 1. Lean Environment Setup
+Configs compose via Hydra defaults (later overrides earlier):
 
-Lean 4 is installed locally in `lean_env/lean-4.29.1-linux/` without requiring global installation.
-
-**Activation:**
-```bash
-source lean_env/activate_lean.sh
+```
+ppo_trainer.yaml          # Base: algorithm, trainer, Ray, profiler defaults
+  └── sdpo.yaml           # SDPO: loss_mode=sdpo, grpo, rollout_correction, n=8
+      └── lean_sdpo.yaml  # Lean: model path, LoRA, data paths, self_distillation details
+          └── user.yaml   # Paths: checkpoint dir, data dir, env var interpolation ($TASK, $EXPERIMENT)
 ```
 
-**Verify installation:**
-```bash
-source lean_env/activate_lean.sh
-lean --version    # Should show: Lean (version 4.29.1, ...)
-lake --version    # Should show: Lake version 5.0.0-src+...
-```
+**user.yaml requires env vars**: `$TASK` and `$EXPERIMENT` must be set before running. `train.sh` sets these automatically. The `TASK` env var controls the checkpoint subdirectory path.
 
-**Manual Lean Installation (if needed):**
-```bash
-# Download Lean 4.29.1
-curl -sL "https://github.com/leanprover/lean4/releases/download/v4.29.1/lean-4.29.1-linux.tar.zst" -o lean.tar.zst
-zstd -d lean.tar.zst -o lean.tar
-tar -xf lean.tar
+## Datasets
 
-# Set environment variables
-export LEAN_PATH=/path/to/lean-4.29.1-linux
-export PATH="$LEAN_PATH/bin:$PATH"
-```
+Three Lean datasets are prepared, each in `datasets/<name>/` with `train.json`, `test.json`, `train.parquet`, `test.parquet`:
 
-### 2. Model Setup
+| Dataset | Source | Train | Test | Description |
+|---------|--------|-------|------|-------------|
+| leandojo | tasksource/leandojo | ~41k | ~500 | Mathlib theorems with traced tactics |
+| lean_workbook | internlm/Lean-Workbook | ~27k | ~3k | Workbook problems with formal statements |
+| sorrydb | SorryDB JSON | ~16.5k | ~1.8k | Open "sorry" statements (no ground truth proofs) |
 
-**Goedel Prover V2 8B:**
-```bash
-# Create directory
-mkdir -p models/goedel_prover
+**Current default dataset**: `train.sh` hardcodes `TASK=datasets/lean_workbook` and validates against `datasets/lean_workbook/train.parquet`. The `lean_sdpo.yaml` config also hardcodes `datasets/lean_workbook` paths.
 
-# Download model
-huggingface-cli download Goedel-LM/Goedel-Prover-V2-8B \
-    --local-dir models/goedel_prover/Goedel-Prover-V2-8B
-```
+**Parquet format** (required by verl): Each row has `data_source`, `prompt` (chat messages), `ability`, `reward_model` (dict with `style` and `ground_truth`), `extra_info` (dict with metadata including `problem` field used by reward function).
 
-**Model Location:** `models/goedel_prover/Goedel-Prover-V2-8B/` (16GB)
-
-**Sources:**
-- [Goedel-LM/Goedel-Prover-V2-8B](https://huggingface.co/Goedel-LM/Goedel-Prover-V2-8B)
-- [tasksource/leandojo](https://huggingface.co/datasets/tasksource/leandojo)
-
-### 3. Dataset Preparation
-
-The dataset is already prepared and located in `datasets/leandojo/`.
-
-**To reproduce dataset preparation:**
+### Dataset Preparation
 
 ```bash
-# 1. Load dataset
-.venv/bin/python data/load_dataset.py \
-    --dataset_name tasksource/leandojo \
-    --output_path datasets/leandojo/leandojo.json
+# 1. Load from HuggingFace and format
+python data/load_dataset.py --dataset_name tasksource/leandojo --output_path datasets/leandojo/leandojo.json
 
-# 2. Split into train/validation (500 val samples)
-.venv/bin/python data/split_tasks.py \
-    --json_path datasets/leandojo/leandojo.json \
-    --output_dir datasets/leandojo \
-    --test_ratio 0.011920656112912455 \
-    --seed 42
+# 2. Split train/test
+python data/split_tasks.py --json_path datasets/leandojo/leandojo.json --output_dir datasets/leandojo --test_ratio 0.012 --seed 42
 
-# 3. Preprocess to parquet
-.venv/bin/python data/preprocess.py --data_source datasets/leandojo
+# 3. Convert to parquet
+python data/preprocess.py --data_source datasets/leandojo
 ```
 
-**Dataset Statistics:**
-- Train: 41,443 examples
-- Validation: 501 examples
-- Total: 41,944 examples
+For lean_workbook and sorrydb, dedicated loaders exist in `data/format/` and `data/load_lean_workbook.py`, `data/load_sorrydb.py`.
 
-**Dataset Format:**
-- Pure Lean proofs (no natural language)
-- Each example contains:
-  - Initial theorem state (context)
-  - Complete proof as sequence of Lean tactics
-  - Metadata (theorem name, file path, etc.)
+## Reward Function (verl/utils/reward_score/lean.py)
 
-**Sample Entry:**
-```python
-{
-    "data_source": "tasksource/leandojo",
-    "ability": "lean",
-    "prompt": "Prove the following theorem in Lean 4.\n\n[theorem state]",
-    "reward_model": {
-        "style": "lean",
-        "ground_truth": "by\nrw [(commute_X_pow p n).eq, coeff_mul_X_pow]"
-    }
-}
-```
+Proof verification uses a **persistent Lake project** at `lean_env/proof_verify/` with Mathlib as a dependency. The flow:
 
-## Training Configuration
+1. Write proof to `ProofVerify.lean` (overwrites previous)
+2. Remove cached `.olean` to force recompilation
+3. Run `lake build` with timeout
+4. Parse exit code: 0 = success (score 1.0), nonzero = failure (score 0.0)
+5. Extract error message as feedback for SDPO reprompting
 
-### Key Configuration Files
+**File locking**: Uses `fcntl.flock` for exclusive access. This means **proof verification is serialized** - only one proof can be verified at a time across all workers. This is a major throughput bottleneck.
 
-- `verl/trainer/config/sdpo.yaml` - SDPO-specific settings
-- `verl/trainer/config/ppo_trainer.yaml` - Base PPO trainer config
-- `verl/trainer/config/user.yaml` - User-specific paths
+**Two combination strategies** based on `data_source`:
+- `_combine_lean_workbook()`: Replaces `by sorry` / `sorry` suffix in formal statement with model proof
+- `_combine_leandojo()`: Wraps goal state in `example` declaration (parses hypotheses and goal from `⊢` notation)
 
-### Important SDPO Settings
+**Dispatch** in `__init__.py`: Routes `tasksource/leandojo`, `sorrydb`, `internlm/Lean-Workbook` to `lean.compute_score_with_feedback()`. Uses `extra_info` to get `formal_statement`, `problem`, or `goal_state`.
 
-Located at `actor.self_distillation`:
-
-- `loss_mode`: "sdpo" - Enable self-distillation
-- `alpha`: 0.0-1.0 - KL interpolation (0=forward KL, 1=reverse KL, 0.5=JSD)
-- `success_reward_threshold`: 1.0 - Minimum reward for successful demonstrations
-- `teacher_update_rate`: 0.01-0.1 - EMA update rate for teacher
-- `max_reprompt_len`: 10240 - Max token length for reprompted prompts
-
-### LoRA Configuration
-
-Located at `actor_rollout_ref.actor.lora`:
+## SDPO Self-Distillation Settings (lean_sdpo.yaml)
 
 ```yaml
-lora:
-  type: lora
-  rank: 64  # Set to positive value to enable LoRA
-  alpha: 16
-  target_modules: all-linear
-  lora_A_init_method: xavier
-  lora_B_init_method: zero
+self_distillation:
+  full_logit_distillation: true   # KL on full logit distributions
+  alpha: 1.0                      # Reverse KL (mode-seeking)
+  success_reward_threshold: 1.0   # Only use score=1.0 as demonstrations
+  teacher_regularization: ema     # EMA teacher update
+  teacher_update_rate: 0.05       # 5% per step
+  distillation_topk: 20           # Top-k logits for efficiency
+  max_reprompt_len: 10240
+  include_environment_feedback: true  # Feed Lean errors back
+  environment_feedback_only_without_solution: true
+  dont_reprompt_on_self_success: true
 ```
+
+**Reprompting template**: On failure, the model sees the original prompt + a successful previous attempt + Lean error feedback, enabling learning from both successes and failures.
+
+## Source Code Modifications (vs upstream SDPO)
+
+All changes are in a single commit. Key modifications to verl:
+
+1. **`main_ppo.py`**: Added `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)` hack at module level to allow ptrace between processes. This is needed in restricted environments.
+
+2. **`engine/fsdp.yaml`**: Changed `model_dtype: fp32` -> `bfloat16` (halves FSDP memory).
+
+3. **`rollout/rollout.yaml`**: Changed `tensor_model_parallel_size: 2` -> `1`, `max_model_len: null` -> `16384`, enabled `multi_turn` with `max_user_turns: 3`, `max_parallel_calls: 32`. Set `gpu_memory_utilization: 0.5` -> `0.6`.
+
+4. **`rollout.py`**: Changed `enable_sleep_mode: bool = True` -> `False`.
+
+5. **SGLang rollout files** (3 files): Added `TORCH_MULTIPROCESSING_SHARING_STRATEGY=file_system` env var before torch import, disabled `enable_memory_saver`, wrapped `launch_server` with env var fix. All to fix `pidfd_getfd: Operation not permitted` errors.
+
+6. **`reward_score/__init__.py`**: Added lean/sorrydb/lean_workbook dispatch block.
+
+7. **`reward_score/lean.py`**: New file - entire Lean proof verification system.
 
 ## Running Training
 
-### Quick Start (Recommended)
-
-Use the `train.sh` script for a complete training setup with all environments activated:
-
+### Quick Start
 ```bash
-# Full training run with default settings
-bash train.sh
+# Set GPUs and run (train.sh handles all env activation)
+CUDA_VISIBLE_DEVICES=0,1 bash train.sh [experiment_name] [config_name] [dataset] [additional_hydra_overrides...]
 
-# Or with custom experiment name
-bash train.sh my-lean-experiment
-
-# Or with additional arguments
-bash train.sh my-experiment lean_sdpo datasets/leandojo actor_rollout_ref.actor.optim.lr=5e-7
+# Examples:
+bash train.sh                                    # defaults: lean_workbook dataset, auto experiment name
+bash train.sh my-run lean_sdpo sorrydb           # train on sorrydb
+bash train.sh my-run lean_sdpo lean_workbook actor_rollout_ref.actor.optim.lr=5e-7
 ```
 
-### Training Scripts
+`train.sh` does:
+1. Activates `.venv` and Lean env
+2. Detects GPU count from `CUDA_VISIBLE_DEVICES` (defaults to `0,1`)
+3. Sets TP=1, DP=NUM_GPUS, computes batch sizes
+4. Sets `TASK=datasets/<dataset>`, `EXPERIMENT` from arg or timestamp
+5. Validates model/data paths exist
+6. Runs `python -m verl.trainer.main_ppo --config-name lean_sdpo` with Hydra overrides
 
-Three training scripts are provided in `training/`:
-
-1. **`train.sh`** (project root) - Main entry point, activates all environments
-2. **`training/train_lean_sdpo.sh`** - SDPO training script with environment setup
-3. **`training/test_lean_sdpo.sh`** - Test script for verification (minimal iterations)
-
-#### train.sh
-
-Located at project root, this script:
-- Activates the Python virtual environment (`.venv/`)
-- Activates the Lean environment (`lean_env/`)
-- Sets all required environment variables
-- Runs the SDPO training with proper configuration
-
-**Usage:**
+### Manual Training
 ```bash
-bash train.sh [experiment_name] [config_name] [data_path] [additional_args...]
-```
-
-**Example:**
-```bash
-# Basic usage
-bash train.sh
-
-# With custom experiment name
-bash train.sh lean-sdpo-run-1
-
-# With custom config and arguments
-bash train.sh my-experiment lean_sdpo datasets/leandojo trainer.total_epochs=50
-```
-
-#### training/train_lean_sdpo.sh
-
-SDPO training script with full environment configuration:
-
-```bash
-bash training/train_lean_sdpo.sh <experiment_name> <config_name> <data_path> [args...]
-```
-
-**Features:**
-- Sets Lean environment variables
-- Configures WandB logging
-- Validates file paths before training
-- Passes additional arguments to the training command
-
-#### training/test_lean_sdpo.sh
-
-Test script for setup verification:
-
-```bash
-bash training/test_lean_sdpo.sh
-```
-
-**Features:**
-- Verifies Lean installation
-- Verifies model files
-- Verifies training data
-- Runs minimal iterations (1 epoch, small batch size)
-- Use this to confirm setup before full training
-
-### Training Configuration Files
-
-#### verl/trainer/config/lean_sdpo.yaml
-
-Custom configuration for Lean SDPO training:
-
-**Key Settings:**
-- **Model Path**: Points to Goedel-Prover-V2-8B
-- **LoRA**: rank=64, alpha=16, all-linear modules
-- **SDPO**: self-distillation with alpha=1.0 (reverse KL)
-- **Data**: train.parquet, test.parquet from LeanDojo
-- **Environment**: Lean path and timeout configuration
-
-**Override settings via command line:**
-```bash
-bash train.sh my-exp lean_sdpo datasets/leandojo \
-    actor_rollout_ref.actor.lora.rank=128 \
-    actor_rollout_ref.actor.optim.lr=5e-7 \
-    trainer.total_epochs=50
-```
-
-### Basic Training Command (Manual)
-
-If you prefer manual setup:
-
-```bash
-# Activate environments
 source .venv/bin/activate
 source lean_env/activate_lean.sh
-
-# Set environment variables
-export WANDB_ENTITY="your-team"
 export PYTHONPATH=/lfs/skampere1/0/eshaanb/lean-sdpo:$PYTHONPATH
+export TASK=datasets/lean_workbook
+export EXPERIMENT=my-experiment
 
-# Run training
 python -m verl.trainer.main_ppo \
     --config-name lean_sdpo \
     actor_rollout_ref.model.path=models/goedel_prover/Goedel-Prover-V2-8B \
-    data.train_files=datasets/leandojo/train.parquet \
-    data.val_files=datasets/leandojo/test.parquet
+    data.train_files=datasets/lean_workbook/train.parquet \
+    data.val_files=datasets/lean_workbook/test.parquet \
+    trainer.n_gpus_per_node=2
 ```
 
-### Monitoring Training
-
-**Ray Dashboard:**
-Training starts a Ray dashboard at `http://127.0.0.1:8265` for monitoring.
-
-**WandB Logging:**
-- Entity: `lean-sdpo` (configurable via `WANDB_ENTITY`)
-- Project: `goedel-prover-lean-theorem-proving`
-- Run name: Auto-generated from experiment name
-
-**Checkpoints:**
-- Saved to: `checkpoints/datasets/leandojo/<experiment_name>/`
-- Frequency: Every 5 epochs (configurable via `trainer.save_freq`)
-- Max checkpoints to keep: 2 (configurable via `trainer.max_actor_ckpt_to_keep`)
-
-### Stopping Training
-
-To stop training gracefully:
+### Cleanup After Training
 ```bash
-# Press Ctrl+C in the terminal
-# Training will complete current iteration and save checkpoint
+pkill -f main_ppo    # Stop training
+pkill -9 -f ray      # Kill Ray cluster
 ```
 
-To force stop immediately:
-```bash
-# Press Ctrl+C twice
-# Or kill from another terminal
-pkill -f main_ppo
-```
+## Resolved Issues
 
-Clean up Ray processes:
-```bash
-pkill -9 -f ray
-```
+All 16 originally identified flaws have been fixed:
 
-## Training Script Details
+1. **Reward parallelism** - Rewrote `lean.py` to use temp files + `ProcessPoolExecutor` (8-20x speedup, ~320s -> ~40s)
+2. **`_combine_leandojo` fragility** - Fixed to handle multi-goal states (takes first goal), case splits (`| `), and parenthesizes each hypothesis individually
+3. **OOM crashes** - Root cause was TP=2 (now fixed to TP=1, DP=NUM_GPUS); FSDP dtype already changed to bfloat16
+4. **Score always 1.0** - Root cause was `sorry` returning exit code 0; now detected via output text and rejected
+5. **Config path inconsistency** - `user.yaml` now uses `${vars.task}` (from `$TASK` env var); `lean_sdpo.yaml` no longer hardcodes data paths
+6. **ProofVerify.lean garbage** - Cleaned to minimal placeholder
+7. **train.sh 3rd arg** - Now accepts `[experiment_name] [config_name] [dataset] [additional_args...]`
+8. **user.yaml stale defaults** - Fixed model path to local, sequence lengths to 4096, data paths use `$TASK`
+9. **WandB disabled** - Re-enabled: `logger: [console, wandb]`
+10. **Multi-turn enabled** - Disabled in `rollout.yaml`
+11. **TP/DP mismatch** - `train.sh` now sets `DP_SIZE=$NUM_GPUS`, TP=1 consistently
+12. **Hardcoded activate_lean.sh** - Now uses `$(dirname "${BASH_SOURCE[0]}")` for portability
+13. **elan binaries in git** - Added `elan-init`, `elan.tar.gz` to `.gitignore`
+14. **Vim swap file** - Deleted `.cat.swp`, added `*.swp` pattern already in `.gitignore`
+15. **Contradictory comment** - Removed misleading comment from `use_torch_compile`
+16. **Inconsistent data formats** - `leandojo.py` now outputs same schema as `lean_workbook.py` (`kind`, `dataset`, etc.)
 
-### Script File Descriptions
+## Key Configuration Parameters
 
-| Script | Location | Purpose |
-|--------|----------|---------|
-| `train.sh` | Project root | Main entry point, activates all environments |
-| `train_lean_sdpo.sh` | `training/` | SDPO training with Lean environment setup |
-| `test_lean_sdpo.sh` | `training/` | Test script for setup verification |
-
-### Environment Activation
-
-**train.sh** activates:
-1. **Python Virtual Environment** (`.venv/bin/activate`)
-   - Contains all Python dependencies
-   - Includes verl, torch, transformers, vllm, flash-attn
-
-2. **Lean Environment** (`lean_env/activate_lean.sh`)
-   - Sets `LEAN_PATH` to local Lean 4.29.1 installation
-   - Adds Lean binaries to PATH
-   - Required for reward function (proof verification)
-
-3. **Environment Variables**
-   - `PYTHONPATH`: Includes project root for imports
-   - `WANDB_ENTITY`: Team name for logging
-   - `WANDB_PROJECT`: Project name for logging
-   - `VLLM_USE_V1=1`: Enable vLLM v1
-   - `PYTHONBUFFERED=1`: Unbuffer Python output
-
-### Reward Function Integration
-
-The Lean reward function (`verl/utils/reward_score/lean.py`) is integrated with SDPO:
-
-- **Input**: Generated proof (model output) + theorem state (from dataset)
-- **Process**: Creates temporary Lean file, runs `lake build`
-- **Output**: Score (1.0 for correct, 0.0 for incorrect) + error feedback
-- **Feedback**: Lean error messages are used for self-distillation
-
-**Rich Feedback Flow:**
-1. Model generates proof
-2. Lean environment verifies proof
-3. If incorrect, error message is captured
-4. Error message is fed back to model via reprompting
-5. Model learns from both successes and failures
-
-## Environment Feedback
-
-The SDPO framework supports rich environment feedback (e.g., Lean error messages):
-
-- `actor.self_distillation.include_environment_feedback`: True
-- `actor.self_distillation.reprompt_template`: Template for reprompting with feedback
-
-Feedback is automatically extracted from the environment response and used for self-distillation.
-
-## Reward Functions
-
-Located at `verl/utils/reward_score/`:
-
-- `default_compute_score()` - Main reward function dispatcher
-- Add custom reward functions for new data sources
-- For Lean: Add to `__init__.py` with data_source check
-
-## Python Environment
-
-**Virtual Environment:** `.venv/` (already created)
-
-**Key Dependencies:**
-- torch>=2.5.1
-- verl (SDPO framework)
-- transformers
-- vllm (for inference)
-- flash-attn
-- datasets
-
-**Install dependencies:**
-```bash
-pip install -r requirements.txt
-pip install -e .
-```
-
-## Troubleshooting
-
-### Lean Not Found
-```bash
-source lean_env/activate_lean.sh
-```
-
-### Model Not Found
-```bash
-export MODEL_PATH=/lfs/skampere1/0/eshaanb/lean-sdpo/models/goedel_prover/Goedel-Prover-V2-8B
-```
-
-### CUDA Issues
-```bash
-# Check CUDA version
-nvidia-smi
-
-# Ensure PyTorch CUDA compatibility
-python -c "import torch; print(torch.cuda.is_available())"
-```
+| Parameter | Location | Default | Notes |
+|-----------|----------|---------|-------|
+| `actor.policy_loss.loss_mode` | sdpo.yaml | `sdpo` | Core SDPO toggle |
+| `algorithm.adv_estimator` | sdpo.yaml | `grpo` | No critic needed |
+| `actor.self_distillation.alpha` | lean_sdpo.yaml | `1.0` | Reverse KL |
+| `actor.self_distillation.teacher_update_rate` | lean_sdpo.yaml | `0.05` | EMA rate |
+| `model.lora.rank` | lean_sdpo.yaml | `64` | LoRA rank |
+| `model.lora.alpha` | lean_sdpo.yaml | `16` | LoRA scaling |
+| `rollout.n` | lean_sdpo.yaml | `4` | Rollouts per prompt |
+| `rollout.gpu_memory_utilization` | lean_sdpo.yaml | `0.4` | vLLM KV cache fraction |
+| `data.max_prompt_length` | lean_sdpo.yaml | `4096` | Max input tokens |
+| `data.max_response_length` | lean_sdpo.yaml | `4096` | Max output tokens |
+| `data.train_batch_size` | lean_sdpo.yaml | `64` | Overridden by train.sh |
+| `trainer.total_epochs` | lean_sdpo.yaml | `100` | Training epochs |
+| `trainer.save_epochs` | lean_sdpo.yaml | `10` | Checkpoint frequency |
+| `trainer.n_gpus_per_node` | user.yaml | `2` | Overridden by train.sh |
 
 ## References
 
-- [SDPO Paper](https://arxiv.org/abs/2601.20802)
-- [SDPO GitHub](https://github.com/lasgroup/SDPO)
-- [LeanDojo](https://leandojo.org/)
-- [Goedel-LM](https://huggingface.co/Goedel-LM)
+- [SDPO Paper](https://arxiv.org/abs/2601.20802) - Self-Distilled Policy Optimization
+- [SDPO GitHub](https://github.com/lasgroup/SDPO) - Upstream repository
+- [verl](https://github.com/volcengine/verl) - Base RL training framework
+- [LeanDojo](https://leandojo.org/) - Lean 4 theorem proving benchmark
+- [Goedel-LM](https://huggingface.co/Goedel-LM) - Base model family

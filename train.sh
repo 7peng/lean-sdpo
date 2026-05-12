@@ -2,7 +2,13 @@
 # Main training script for Lean SDPO
 # This script activates all required environments and runs SDPO training
 #
-# Usage: CUDA_VISIBLE_DEVICES=0,1,2,3 bash train.sh [experiment_name] [config_name] [additional_args...]
+# Usage: CUDA_VISIBLE_DEVICES=0,1,2,3 bash train.sh [experiment_name] [config_name] [dataset] [additional_args...]
+#
+# Arguments:
+#   experiment_name  - Name for this run (default: lean-sdpo-<timestamp>)
+#   config_name      - Hydra config name (default: lean_sdpo)
+#   dataset          - Dataset path under datasets/ (default: lean_workbook)
+#   additional_args  - Extra Hydra overrides
 #
 # The script automatically detects the number of GPUs from CUDA_VISIBLE_DEVICES
 # and adjusts batch sizes and parallelism settings accordingly.
@@ -70,16 +76,12 @@ echo "  ✓ CUDA_VISIBLE_DEVICES: $CUDA_VISIBLE_DEVICES"
 echo "  ✓ Detected GPUs: $NUM_GPUS"
 
 # Calculate optimal settings based on GPU count
-# Tensor parallelism: use 2 if we have enough GPUs, otherwise use 1
-if [ $NUM_GPUS -ge 2 ]; then
-    TP_SIZE=2
-    DP_SIZE=$((NUM_GPUS / TP_SIZE))
-else
-    TP_SIZE=1
-    DP_SIZE=1
-fi
+# TP=1 is correct for 8B model (fits on one GPU). DP scales with GPU count.
+TP_SIZE=1
+#DP_SIZE=$NUM_GPUS
+DP_SIZE=1 # VERL automatically handles this for us.
 
-# Batch sizes: 32 per GPU for training, 8 per GPU for validation
+# Batch sizes: must be >= ppo_mini_batch_size (16 in lean_sdpo.yaml)
 TRAIN_BATCH_SIZE=$((NUM_GPUS * 32))
 VAL_BATCH_SIZE=$((NUM_GPUS * 8))
 
@@ -104,21 +106,26 @@ export WANDB_PROJECT="${WANDB_PROJECT:-goedel-prover-lean-theorem-proving}"
 
 # Experiment configuration
 # IMPORTANT: Set TASK and EXPERIMENT early as they're needed by user.yaml config
-export TASK="datasets/leandojo"
 export EXPERIMENT="${1:-lean-sdpo-$(date +%Y%m%d-%H%M%S)}"
 CONFIG_NAME="${2:-lean_sdpo}"
+DATASET_NAME="${3:-lean_workbook}"
+export TASK="datasets/${DATASET_NAME}"
 
 # Model path (local installation)
 export MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/goedel_prover/Goedel-Prover-V2-8B}"
 
 # Ray configuration
-export RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1
+unset RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES
 
-# Shift arguments to pass to training script
-# Store additional args (after the first 2) in a separate variable
+# Distributed configuration for vLLM
+export NCCL_TIMEOUT=7200  # 2 hours timeout for NCCL operations
+export VLLM_WORKER_MULTIPROC_METHOD=spawn  # Required for vLLM multiprocessing
+export TORCH_DIST_TIMEOUT=7200  # 2 hours timeout for torch distributed
+
+# Store additional args (after the first 3) in a separate variable
 ADDITIONAL_ARGS=()
-if [ $# -ge 3 ]; then
-    shift 2
+if [ $# -ge 4 ]; then
+    shift 3
     ADDITIONAL_ARGS=("$@")
 fi
 
@@ -144,8 +151,8 @@ fi
 echo "  ✓ Model found: $MODEL_PATH"
 
 # Check training data
-TRAIN_DATA="$PROJECT_ROOT/datasets/leandojo/train.parquet"
-VAL_DATA="$PROJECT_ROOT/datasets/leandojo/test.parquet"
+TRAIN_DATA="$PROJECT_ROOT/$TASK/train.parquet"
+VAL_DATA="$PROJECT_ROOT/$TASK/test.parquet"
 
 if [ ! -f "$TRAIN_DATA" ]; then
     echo "  ✗ Error: Training data not found at $TRAIN_DATA"
@@ -196,9 +203,11 @@ HYDRA_OVERRIDES=(
     "data.val_batch_size=$VAL_BATCH_SIZE"
     "actor_rollout_ref.rollout.tensor_model_parallel_size=$TP_SIZE"
     "actor_rollout_ref.rollout.data_parallel_size=$DP_SIZE"
+    "+ray_kwargs.ray_init.num_gpus=$NUM_GPUS"
 )
 
 # Run training with automatic GPU configuration
+# CUDA_VISIBLE_DEVICES is already set from the environment
 python -m verl.trainer.main_ppo \
     --config-name "$CONFIG_NAME" \
     actor_rollout_ref.model.path="$MODEL_PATH" \
